@@ -100,10 +100,17 @@ function notAllowed(): AppError {
  * credentials, no localhost/internal hostnames, and every DNS answer must be a
  * public routable address. Returns the parsed URL.
  */
-export async function assertPublicHttpUrl(
+export type ResolvedPublicUrl = { url: URL; addresses: LookupAddress[] };
+
+/**
+ * Resolves and validates every address that may be used for an outbound
+ * connection. Callers must pin the returned address to the socket connection;
+ * validating DNS and resolving it again later would reintroduce DNS rebinding.
+ */
+export async function resolvePublicHttpUrl(
   rawUrl: string,
   deps: { lookup?: LookupFn } = {},
-): Promise<URL> {
+): Promise<ResolvedPublicUrl> {
   let url: URL;
   try {
     url = new URL(rawUrl.trim());
@@ -111,21 +118,16 @@ export async function assertPublicHttpUrl(
     throw Errors.validation("Enter a valid URL.", [{ path: "url", message: "Invalid URL" }]);
   }
 
-  if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw notAllowed();
-  }
-  if (url.username || url.password) {
-    throw notAllowed();
-  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") throw notAllowed();
+  if (url.username || url.password) throw notAllowed();
 
   const hostname = url.hostname
     .toLowerCase()
     .replace(/^\[/, "")
     .replace(/\]$/, "")
     .replace(/\.$/, "");
-  if (!hostname) {
-    throw notAllowed();
-  }
+  if (!hostname) throw notAllowed();
+
   if (
     hostname === "localhost" ||
     hostname.endsWith(".localhost") ||
@@ -138,7 +140,7 @@ export async function assertPublicHttpUrl(
 
   if (net.isIP(hostname)) {
     if (!isPublicIpAddress(hostname)) throw notAllowed();
-    return url;
+    return { url, addresses: [{ address: hostname, family: net.isIP(hostname) }] };
   }
 
   const lookup = deps.lookup ?? defaultLookup;
@@ -146,13 +148,20 @@ export async function assertPublicHttpUrl(
   try {
     addresses = await lookup(hostname);
   } catch {
-    throw Errors.unprocessable("KNOWLEDGE_FETCH_FAILED", `Could not resolve the host “${hostname}”.`);
+    throw Errors.unprocessable("KNOWLEDGE_FETCH_FAILED", "The URL host could not be resolved.");
   }
   if (addresses.length === 0) {
-    throw Errors.unprocessable("KNOWLEDGE_FETCH_FAILED", `Could not resolve the host “${hostname}”.`);
+    throw Errors.unprocessable("KNOWLEDGE_FETCH_FAILED", "The URL host could not be resolved.");
   }
-  if (addresses.some((entry) => !isPublicIpAddress(entry.address))) {
-    throw notAllowed();
-  }
-  return url;
+  if (addresses.some((entry) => !isPublicIpAddress(entry.address))) throw notAllowed();
+
+  return { url, addresses };
+}
+
+/** Validates a URL. Network callers should use resolvePublicHttpUrl and pin an address. */
+export async function assertPublicHttpUrl(
+  rawUrl: string,
+  deps: { lookup?: LookupFn } = {},
+): Promise<URL> {
+  return (await resolvePublicHttpUrl(rawUrl, deps)).url;
 }
