@@ -89,7 +89,7 @@ The suite covers auth/sessions, workspace isolation and RBAC, agent configuratio
 1. Database: point `DATABASE_URL` (and `DATABASE_AUTH_TOKEN`) at a libSQL/Turso database and run `npm run db:migrate` during deploy.
 2. AI model provider: set `AI_API_KEY` and `AI_MODEL` (any OpenAI-compatible endpoint via `AI_BASE_URL`).
 3. Meta app + WhatsApp Cloud API: configure Embedded Signup, `ENCRYPTION_KEY`, webhook URL `/api/webhooks/whatsapp`, verify token and app secret.
-4. Job runner: set `CRON_SECRET` and schedule `GET /api/internal/jobs/run` with `Authorization: Bearer <CRON_SECRET>` to drain retries/backlog.
+4. Job runner: set `CRON_SECRET` in the deployment environment. The included `.github/workflows/cortex-cron.yml` calls `GET /api/internal/jobs/run` every five minutes; add GitHub Actions repository secrets `CORTEX_APP_URL` (the deployed origin, without a trailing slash) and `CORTEX_CRON_SECRET` (the same value as `CRON_SECRET`). You can also run it manually with `workflow_dispatch`.
 5. Hosting: set `APP_URL` (and `COOKIE_SECURE=true` behind HTTPS).
 
 See `docs/BACKEND_ARCHITECTURE.md` for current limitations (e.g. in-memory rate limiting, inline webhook processing, no media download/transcription).
