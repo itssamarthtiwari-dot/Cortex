@@ -36,6 +36,9 @@ export default function Home() {
   const [setupProgress, setSetupProgress] = useState({ completedSteps: 0, totalSteps: 4 });
   const [whatsappConnected, setWhatsappConnected] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [activeConversation, setActiveConversation] = useState<Conversation | null>(null);
+  const [activeMessages, setActiveMessages] = useState<Message[]>([]);
+  const [replyDraft, setReplyDraft] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -68,6 +71,62 @@ export default function Home() {
     void loadWorkspace();
     return () => { active = false; };
   }, []);
+
+  async function openConversation(item: Conversation) {
+    if (!workspaceId) return;
+    setActiveConversation(item);
+    setReplyDraft("");
+    try {
+      const detail = await cortexApi.conversation(workspaceId, item.id);
+      setActiveConversation(detail.conversation);
+      setActiveMessages(detail.messages);
+      await cortexApi.markRead(workspaceId, item.id);
+      setConversationRows(rows => rows.map(row => row.id === item.id ? { ...row, unreadCount: 0 } : row));
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Could not open this conversation.");
+    }
+  }
+
+  async function sendHumanReply() {
+    if (!workspaceId || !activeConversation || !replyDraft.trim()) return;
+    setSaving(true);
+    try {
+      const result = await cortexApi.sendReply(workspaceId, activeConversation.id, replyDraft.trim());
+      setActiveMessages(messages => [...messages, result.message]);
+      setReplyDraft("");
+      setActiveConversation(current => current ? { ...current, aiEnabled: false } : current);
+      const refreshed = await cortexApi.conversations(workspaceId);
+      setConversationRows(refreshed.conversations);
+      notify("Reply sent. AI is paused for this conversation.");
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Could not send the reply.");
+    } finally { setSaving(false); }
+  }
+
+  async function toggleConversationAI() {
+    if (!workspaceId || !activeConversation) return;
+    try {
+      const result = await cortexApi.setConversation(workspaceId, activeConversation.id, { aiEnabled: !activeConversation.aiEnabled });
+      setActiveConversation(result.conversation);
+      setConversationRows(rows => rows.map(row => row.id === result.conversation.id ? result.conversation : row));
+      notify(result.conversation.aiEnabled ? "AI resumed for this conversation." : "AI paused for this conversation.");
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Could not update this conversation.");
+    }
+  }
+
+  async function resolveConversation() {
+    if (!workspaceId || !activeConversation) return;
+    try {
+      await cortexApi.setConversation(workspaceId, activeConversation.id, { status: "resolved" });
+      setConversationRows(rows => rows.filter(row => row.id !== activeConversation.id));
+      setActiveConversation(null);
+      setActiveMessages([]);
+      notify("Conversation resolved.");
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Could not resolve this conversation.");
+    }
+  }
 
   async function saveAgent() {
     if (!workspaceId) return;
@@ -180,7 +239,7 @@ export default function Home() {
           <div className="trust-strip"><div className="trust-icon"><ShieldCheck size={18}/></div><div><b>Designed for clear, controlled automation</b><p>Keep your instructions visible, use information you trust and retain a clear path to human support when a conversation needs it.</p></div><span className="trust-tag">HUMAN OVERSIGHT</span></div>
         </>}
         {section === "Conversations" && <PageTitle eyebrow="INBOX" title="Conversations" desc="A shared inbox for incoming questions, AI replies and conversations that need your attention." action={<button className="outline-btn" onClick={() => notify("Your inbox will be available after WhatsApp is connected.")}><Search size={15}/> Search inbox</button>}/>} 
-        {section === "Conversations" && <div className="panel list-panel"><div className="panel-head"><div><h3>All conversations</h3><p>Recent chats handled by your AI agent.</p></div><span className="period-label">{conversationRows.length} conversations</span></div>{conversationRows.length ? conversationRows.map(item => <div key={item.id} className="empty-row"><div className="empty-mini-icon"><MessageCircle size={18}/></div><div><b>{item.contact.name || item.contact.waId}</b><span>{item.lastMessagePreview || "No message preview"}</span></div><span className="period-label">{item.status === "needs_human" ? "Needs attention" : item.status}</span></div>) : <div className="empty-state"><div className="empty-big"><MessageCircle size={25}/></div><h3>Your inbox is waiting</h3><p>New WhatsApp conversations will appear here once your number is connected.</p><button className="primary-btn" onClick={() => changeSection("WhatsApp setup")}>Set up WhatsApp <ChevronRight size={15}/></button></div>}</div>}
+        {section === "Conversations" && <div className="panel list-panel"><div className="panel-head"><div><h3>All conversations</h3><p>Open a chat to review messages and reply as a human.</p></div><span className="period-label">{conversationRows.length} conversations</span></div><div className="conversation-list">{conversationRows.length ? conversationRows.map(item => <div key={item.id} className="empty-row" role="button" tabIndex={0} onClick={() => void openConversation(item)} onKeyDown={event => { if (event.key === "Enter" || event.key === " ") void openConversation(item); }}><div className="empty-mini-icon"><MessageCircle size={18}/></div><div><b>{item.contact.name || item.contact.waId}</b><span>{item.lastMessagePreview || "No message preview"}</span></div><span className="period-label">{item.unreadCount ? `${item.unreadCount} unread` : item.status === "needs_human" ? "Needs attention" : item.status}</span></div>) : <div className="empty-state"><div className="empty-big"><MessageCircle size={25}/></div><h3>Your inbox is waiting</h3><p>New WhatsApp conversations will appear here once your number is connected.</p><button className="primary-btn" onClick={() => changeSection("WhatsApp setup")}>Set up WhatsApp <ChevronRight size={15}/></button></div>}{activeConversation && <div className="panel conversation-detail"><div className="panel-head"><div><h3>{activeConversation.contact.name || activeConversation.contact.waId}</h3><p>{activeConversation.contact.waId} · {activeConversation.status}</p></div><div><button className="subtle-btn" onClick={() => void toggleConversationAI()}>{activeConversation.aiEnabled ? "Pause AI" : "Resume AI"}</button><button className="subtle-btn" onClick={() => void resolveConversation()}>Resolve</button></div></div><div className="conversation-messages">{activeMessages.map(message => <div key={message.id} className={`bubble ${message.direction === "inbound" ? "incoming" : "outgoing"}`}><span>{message.body}</span><small>{message.role} · {message.status}</small></div>)}</div><div className="reply-composer"><textarea className="text-area" rows={3} value={replyDraft} onChange={event => setReplyDraft(event.target.value)} placeholder="Write a human reply…"/><button className="primary-btn" disabled={saving || !replyDraft.trim()} onClick={() => void sendHumanReply()}><Send size={15}/> Send reply</button></div></div>}</div></div>}
         {section === "Knowledge base" && <><PageTitle eyebrow="TEACH YOUR AGENT" title="Knowledge base" desc="Build a reliable source of truth for accurate, consistent answers." action={<button className="primary-btn" onClick={() => setShowUpload(true)}><Plus size={16}/> Add knowledge</button>}/><div className="knowledge-callout"><BookOpen size={19}/><div><b>Your agent can only answer from knowledge you provide.</b><p>Add approved business information, FAQs, documents or public website pages.</p></div></div><div className="panel list-panel"><div className="panel-head"><div><h3>Knowledge sources</h3><p>Information available to your agent.</p></div><span className="period-label">{knowledgeSources.length} sources</span></div>{knowledgeSources.length ? knowledgeSources.map(source => <div key={source.id} className="empty-row"><div className="empty-mini-icon"><BookOpen size={18}/></div><div><b>{source.title}</b><span>{source.type} · {source.status} · {source.chunkCount} chunks</span></div><button className="subtle-btn" onClick={() => void deleteKnowledge(source.id)}>Delete</button></div>) : <div className="empty-state"><div className="empty-big"><BookOpen size={25}/></div><h3>Start building your knowledge base</h3><p>Add text, FAQs, files or public website pages.</p><button className="primary-btn" onClick={() => setShowUpload(true)}><UploadCloud size={16}/> Add your first source</button></div>}</div></>}
         {section === "Your agent" && <><PageTitle eyebrow="AGENT SETTINGS" title="Make it sound like you." desc="Set the voice, boundaries and guidance your assistant should follow in every conversation." action={<button className={`primary-btn ${agentOn ? "btn-muted" : ""}`} onClick={() => void toggleAgent()}>{agentOn ? "Pause agent" : "Activate agent"}</button>}/><div className="settings-grid"><div className="panel form-panel"><div className="panel-head"><div><h3>Agent identity</h3><p>Give your assistant a name and a personality.</p></div><Bot size={19} className="panel-icon"/></div><label className="field-label">Agent name</label><input className="text-input" value={agentName} onChange={e => setAgentName(e.target.value)} maxLength={40}/><label className="field-label">Communication style</label><select className="text-input" value={tone} onChange={e => setTone(e.target.value)}><option>Friendly & professional</option><option>Warm & conversational</option><option>Clear & concise</option><option>Formal & informative</option></select><label className="field-label">Instructions</label><textarea className="text-area" value={instructions} onChange={e => setInstructions(e.target.value)} rows={7}/><div className="form-foot"><span>Be specific about your business, boundaries and when to hand off.</span><button className="primary-btn" onClick={() => void saveAgent()} disabled={saving}><Check size={15}/> {saving ? "Saving…" : "Save changes"</button></div></div><div className="panel preview-panel"><div className="panel-head"><div><h3>Personality preview</h3><p>A glimpse of how your agent might respond.</p></div><Sparkles size={18} className="panel-icon"/></div><div className="preview-chat"><div className="preview-chat-top"><div className="preview-avatar"><Bot size={17}/></div><div><b>{agentName || "Your agent"}</b><span><i/> Preview mode</span></div></div><div className="chat-date">TODAY</div><div className="bubble incoming">Hi! I wanted to know a little more about your services.</div><div className="bubble outgoing">{tone.startsWith("Warm") ? "Hey there! Happy to help 😊 " : "Hello! Thanks for reaching out. "}I'd be glad to help. What would you like to know?</div><div className="preview-note"><ShieldCheck size={14}/> Preview only — no message has been sent.</div></div><div className="preview-tip"><Sparkles size={16}/><span><b>Pro tip</b> Add FAQs and business details to your knowledge base so responses are accurate, not just friendly.</span></div><div className="principles-card"><div className="principles-head"><ShieldCheck size={16}/><b>Response principles</b><span>YOUR RULES</span></div><div className="principle-row"><Check size={14}/><span>Be clear, useful and respectful.</span></div><div className="principle-row"><Check size={14}/><span>Never invent details or claim an action is complete when it is not.</span></div><div className="principle-row"><Check size={14}/><span>Ask for human help when a request is unclear or sensitive.</span></div></div></div></div></>}
         {section === "WhatsApp setup" && <><PageTitle eyebrow="CHANNEL CONNECTION" title="Bring Cortex to WhatsApp." desc="Link an official business channel, review permissions and decide which number your assistant will represent."/><div className="connect-layout"><div className="panel connect-main"><div className="whatsapp-icon"><MessageCircle size={26}/></div><span className="coming-tag">OFFICIAL WHATSAPP BUSINESS PLATFORM</span><h2>Connect your business number</h2><p>Link a number through Meta's official WhatsApp Business Platform. You'll stay in control of your account and can disconnect it at any time.</p><div className="connect-checks"><div><Check size={15}/> Verify your business number</div><div><Check size={15}/> Choose the number Cortex should answer on</div><div><Check size={15}/> Review permissions before connecting</div></div><button className="primary-btn" onClick={() => setShowConnect(true)}>Start connection <ArrowUpRight size={15}/></button><small className="secure-note"><ShieldCheck size={13}/> Secure connection via Meta. Setup requires a Meta Business account.</small></div><div className="panel side-note"><div className="side-note-icon"><ShieldCheck size={18}/></div><h3>Your number stays yours.</h3><p>Cortex uses the official platform and only requests the permissions needed to receive and reply to messages.</p><div className="side-note-line"/><b>Before you begin</b><ul><li>Access to your Meta Business account</li><li>A WhatsApp Business number</li><li>Permission to manage that number</li></ul><a href="https://developers.facebook.com/docs/whatsapp/cloud-api/" target="_blank" rel="noreferrer">Learn about WhatsApp Cloud API <ArrowUpRight size={13}/></a></div></div></>}
