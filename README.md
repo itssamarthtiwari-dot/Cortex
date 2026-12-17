@@ -25,7 +25,7 @@ The backend is implemented in this repository and covered by tests:
 - DB-backed job queue with a cron-protected runner
 - Health endpoint that reports configuration flags without exposing secrets
 
-The frontend in `src/app/page.tsx` (and its CSS files) is still the original preview UI and was intentionally not modified. It is not yet wired to these APIs; `docs/API_CONTRACT.md` includes notes for that integration.
+The dashboard now has an initial live integration with the backend: session-based registration/login, workspace and agent settings, analytics, knowledge sources and uploads, conversation history, human replies, AI pause/resume, and the Meta Embedded Signup browser flow. The WhatsApp flow still requires a configured Meta app and a real business account for end-to-end verification. Production deployment and credential setup are not complete.
 
 ## Tech stack
 
