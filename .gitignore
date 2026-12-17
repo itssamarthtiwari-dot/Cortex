@@ -8,3 +8,5 @@ build
 .DS_Store
 /data/
 coverage
+next-env.d.ts
+*.tsbuildinfo
