@@ -2,7 +2,6 @@ import { and, desc, eq } from "drizzle-orm";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
-import type { LookupFunction } from "node:dns";
 import { getDb } from "@/lib/db/client";
 import {
   knowledgeChunks,
@@ -52,9 +51,9 @@ function requestPinned(resolved: ResolvedPublicUrl): Promise<PinnedResponse> {
   const chosen = addresses[0];
   if (!chosen) return Promise.reject(new Error("No validated address was available."));
   return new Promise((resolve, reject) => {
-    const pinnedLookup = ((_: string, __: unknown, callback: (error: NodeJS.ErrnoException | null, address: string, family: number) => void) => {
+    const pinnedLookup = (_: string, __: unknown, callback: (error: NodeJS.ErrnoException | null, address: string, family: number) => void) => {
       callback(null, chosen.address, chosen.family);
-    }) as unknown as LookupFunction;
+    };
 
     const options = {
       method: "GET",
@@ -62,7 +61,7 @@ function requestPinned(resolved: ResolvedPublicUrl): Promise<PinnedResponse> {
         "User-Agent": "CortexKnowledgeBot/1.0",
         Accept: "text/html,application/xhtml+xml,text/plain;q=0.9",
       },
-      lookup: pinnedLookup,
+      lookup: pinnedLookup as never,
       ...(net.isIP(url.hostname) ? {} : { servername: url.hostname }),
     };
 
@@ -147,7 +146,7 @@ export async function fetchUrlDocument(rawUrl: string, deps: FetchDeps = {}): Pr
   let resolved = await resolvePublicHttpUrl(rawUrl, { lookup: deps.lookup });
   let status = 0;
   let responseHeaders: Record<string, string> = {};
-  let body = Buffer.alloc(0);
+  let body: Buffer<ArrayBufferLike> = Buffer.alloc(0);
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
     try {
