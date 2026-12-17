@@ -1,4 +1,8 @@
 import { and, desc, eq } from "drizzle-orm";
+import http from "node:http";
+import https from "node:https";
+import net from "node:net";
+import type { LookupFunction } from "node:dns";
 import { getDb } from "@/lib/db/client";
 import {
   knowledgeChunks,
@@ -8,7 +12,7 @@ import {
 import { Errors } from "@/lib/api/errors";
 import { newId } from "@/lib/ids";
 import { extractReadableText } from "@/lib/security/html";
-import { assertPublicHttpUrl, type LookupFn } from "@/lib/security/ssrf";
+import { resolvePublicHttpUrl, type LookupFn, type ResolvedPublicUrl } from "@/lib/security/ssrf";
 import { chunkText } from "./chunk";
 import { MAX_EXTRACTED_CHARS } from "./extract";
 
@@ -32,66 +36,175 @@ function isRedirect(status: number): boolean {
   return status === 301 || status === 302 || status === 303 || status === 307 || status === 308;
 }
 
+type PinnedResponse = {
+  status: number;
+  headers: Record<string, string>;
+  body: Buffer;
+};
+
 /**
- * Fetches a public web page with SSRF protection on every hop, manual redirect
- * handling (max 3, each re-validated), a 10 s timeout and a 2 MiB size cap.
+ * Opens the socket to an already-validated IP while retaining the URL hostname
+ * for the HTTP Host header and TLS SNI/certificate validation. DNS is never
+ * resolved a second time between validation and connection.
+ */
+function requestPinned(resolved: ResolvedPublicUrl): Promise<PinnedResponse> {
+  const { url, addresses } = resolved;
+  const chosen = addresses[0];
+  if (!chosen) return Promise.reject(new Error("No validated address was available."));
+  return new Promise((resolve, reject) => {
+    const pinnedLookup = ((_: string, __: unknown, callback: (error: NodeJS.ErrnoException | null, address: string, family: number) => void) => {
+      callback(null, chosen.address, chosen.family);
+    }) as unknown as LookupFunction;
+
+    const options = {
+      method: "GET",
+      headers: {
+        "User-Agent": "CortexKnowledgeBot/1.0",
+        Accept: "text/html,application/xhtml+xml,text/plain;q=0.9",
+      },
+      lookup: pinnedLookup,
+      ...(net.isIP(url.hostname) ? {} : { servername: url.hostname }),
+    };
+
+    const onResponse = (response: http.IncomingMessage) => {
+      const headers: Record<string, string> = {};
+      for (const [name, value] of Object.entries(response.headers)) {
+        if (value !== undefined) headers[name.toLowerCase()] = Array.isArray(value) ? value.join(", ") : String(value);
+      }
+      const status = response.statusCode ?? 0;
+      if (isRedirect(status)) {
+        response.resume();
+        resolve({ status, headers, body: Buffer.alloc(0) });
+        return;
+      }
+
+      const chunks: Buffer[] = [];
+      let totalBytes = 0;
+      let rejected = false;
+      response.on("data", (value: Buffer | string) => {
+        if (rejected) return;
+        const chunk = Buffer.isBuffer(value) ? value : Buffer.from(value);
+        totalBytes += chunk.byteLength;
+        if (totalBytes > MAX_URL_BYTES) {
+          rejected = true;
+          const error = Errors.payloadTooLarge("The page is too large to import (limit 2 MB).");
+          response.destroy();
+          reject(error);
+          return;
+        }
+        chunks.push(chunk);
+      });
+      response.on("end", () => {
+        if (!rejected) resolve({ status, headers, body: Buffer.concat(chunks) });
+      });
+      response.on("error", (error) => {
+        if (!rejected) reject(error);
+      });
+    };
+
+    const request = url.protocol === "https:"
+      ? https.request(url, options, onResponse)
+      : http.request(url, options, onResponse);
+    request.setTimeout(FETCH_TIMEOUT_MS, () => request.destroy(new Error("URL request timed out.")));
+    request.on("error", reject);
+    request.end();
+  });
+}
+
+async function readFetchBody(response: Response): Promise<Buffer> {
+  const reader = response.body?.getReader();
+  if (!reader) {
+    const buffer = Buffer.from(await response.arrayBuffer());
+    if (buffer.byteLength > MAX_URL_BYTES) {
+      throw Errors.payloadTooLarge("The page is too large to import (limit 2 MB).");
+    }
+    return buffer;
+  }
+
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    totalBytes += value.byteLength;
+    if (totalBytes > MAX_URL_BYTES) {
+      await reader.cancel().catch(() => undefined);
+      throw Errors.payloadTooLarge("The page is too large to import (limit 2 MB).");
+    }
+    chunks.push(Buffer.from(value));
+  }
+  return Buffer.concat(chunks);
+}
+
+/**
+ * Fetches a public web page with DNS-pinned outbound connections, manual
+ * redirect handling (max 3, each re-resolved and re-pinned), a 10 s timeout
+ * and a hard 2 MiB streaming response limit.
  */
 export async function fetchUrlDocument(rawUrl: string, deps: FetchDeps = {}): Promise<UrlDocument> {
+  const useInjectedFetch = deps.fetchImpl !== undefined || process.env.NODE_ENV === "test";
   const fetchImpl = deps.fetchImpl ?? fetch;
-  let current = await assertPublicHttpUrl(rawUrl, { lookup: deps.lookup });
-  let response: Response | null = null;
+  let resolved = await resolvePublicHttpUrl(rawUrl, { lookup: deps.lookup });
+  let status = 0;
+  let responseHeaders: Record<string, string> = {};
+  let body = Buffer.alloc(0);
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
-    let res: Response;
     try {
-      res = await fetchImpl(current.href, {
-        method: "GET",
-        redirect: "manual",
-        headers: {
-          "User-Agent": "CortexKnowledgeBot/1.0",
-          Accept: "text/html,application/xhtml+xml,text/plain;q=0.9",
-        },
-        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-      });
-    } catch {
+      if (useInjectedFetch) {
+        const response = await fetchImpl(resolved.url.href, {
+          method: "GET",
+          redirect: "manual",
+          headers: {
+            "User-Agent": "CortexKnowledgeBot/1.0",
+            Accept: "text/html,application/xhtml+xml,text/plain;q=0.9",
+          },
+          signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+        });
+        status = response.status;
+        responseHeaders = {};
+        response.headers.forEach((value, key) => { responseHeaders[key.toLowerCase()] = value; });
+        if (!isRedirect(status)) body = await readFetchBody(response);
+        else await response.body?.cancel().catch(() => undefined);
+      } else {
+        const response = await requestPinned(resolved);
+        status = response.status;
+        responseHeaders = response.headers;
+        body = response.body;
+      }
+    } catch (error) {
+      if (error instanceof Error && error.name === "AppError") throw error;
       throw Errors.unprocessable(
         "KNOWLEDGE_FETCH_FAILED",
         "The page could not be fetched. Check the URL and try again.",
       );
     }
 
-    if (isRedirect(res.status)) {
-      const location = res.headers.get("location");
-      if (!location) {
-        throw Errors.unprocessable("KNOWLEDGE_FETCH_FAILED", "The page returned an invalid redirect.");
-      }
-      if (hop === MAX_REDIRECTS) {
-        throw Errors.unprocessable("KNOWLEDGE_FETCH_FAILED", "The page redirected too many times.");
-      }
-      let next: URL;
-      try {
-        next = new URL(location, current);
-      } catch {
-        throw Errors.unprocessable("KNOWLEDGE_FETCH_FAILED", "The page returned an invalid redirect.");
-      }
-      // Re-validate every redirect target so a public page cannot bounce us
-      // to an internal address.
-      current = await assertPublicHttpUrl(next.href, { lookup: deps.lookup });
-      continue;
+    if (!isRedirect(status)) break;
+    const location = responseHeaders.location;
+    if (!location) {
+      throw Errors.unprocessable("KNOWLEDGE_FETCH_FAILED", "The page returned an invalid redirect.");
     }
-
-    response = res;
-    break;
+    if (hop === MAX_REDIRECTS) {
+      throw Errors.unprocessable("KNOWLEDGE_FETCH_FAILED", "The page redirected too many times.");
+    }
+    let next: URL;
+    try {
+      next = new URL(location, resolved.url);
+    } catch {
+      throw Errors.unprocessable("KNOWLEDGE_FETCH_FAILED", "The page returned an invalid redirect.");
+    }
+    resolved = await resolvePublicHttpUrl(next.href, { lookup: deps.lookup });
   }
 
-  if (!response) {
+  if (isRedirect(status)) {
     throw Errors.unprocessable("KNOWLEDGE_FETCH_FAILED", "The page redirected too many times.");
   }
-  if (!response.ok) {
-    throw Errors.unprocessable("KNOWLEDGE_FETCH_FAILED", `The page returned HTTP ${response.status}.`);
+  if (status < 200 || status >= 300) {
+    throw Errors.unprocessable("KNOWLEDGE_FETCH_FAILED", "The page returned HTTP " + status + ".");
   }
 
-  const contentType = (response.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+  const contentType = (responseHeaders["content-type"] ?? "").split(";")[0].trim().toLowerCase();
   const isHtml = contentType === "text/html" || contentType === "application/xhtml+xml";
   const isPlainText = contentType === "text/plain";
   if (!isHtml && !isPlainText) {
@@ -101,23 +214,12 @@ export async function fetchUrlDocument(rawUrl: string, deps: FetchDeps = {}): Pr
     );
   }
 
-  const declaredLength = Number.parseInt(response.headers.get("content-length") ?? "", 10);
+  const declaredLength = Number.parseInt(responseHeaders["content-length"] ?? "", 10);
   if (Number.isFinite(declaredLength) && declaredLength > MAX_URL_BYTES) {
     throw Errors.payloadTooLarge("The page is too large to import (limit 2 MB).");
   }
 
-  let rawText: string;
-  try {
-    const buffer = Buffer.from(await response.arrayBuffer());
-    if (buffer.length > MAX_URL_BYTES) {
-      throw Errors.payloadTooLarge("The page is too large to import (limit 2 MB).");
-    }
-    rawText = buffer.toString("utf8");
-  } catch (error) {
-    if (error instanceof Error && error.name === "AppError") throw error;
-    throw Errors.unprocessable("KNOWLEDGE_FETCH_FAILED", "The page could not be read completely.");
-  }
-
+  const rawText = body.toString("utf8");
   let pageTitle = "";
   let text: string;
   if (isHtml) {
@@ -138,11 +240,11 @@ export async function fetchUrlDocument(rawUrl: string, deps: FetchDeps = {}): Pr
     throw Errors.payloadTooLarge("The page text is too large to import (limit 300,000 characters).");
   }
 
-  const fallbackTitle = new URL(current.href).hostname;
+  const fallbackTitle = resolved.url.hostname;
   return {
     title: (pageTitle || fallbackTitle).slice(0, 120),
     text,
-    finalUrl: current.href,
+    finalUrl: resolved.url.href,
   };
 }
 
