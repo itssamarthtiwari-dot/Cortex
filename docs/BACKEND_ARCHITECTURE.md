@@ -19,7 +19,7 @@ Browser (frontend workstream)
    │  cookie session (HttpOnly) + JSON over /api/*
    ▼
 Next.js 15 App Router route handlers (Node runtime, src/app/api/**)
-   │  defineRoute() → validation (zod) → auth/role guards → service layer
+   │  route() wrapper → validation (zod) → auth/role guards → service layer
    ▼
 Service layer (src/lib/**)
    ├── auth/          scrypt password hashing, opaque DB-backed sessions, RBAC guards
@@ -46,7 +46,7 @@ Drizzle ORM (src/lib/db) → libSQL (local SQLite file in dev, Turso in producti
 | **scrypt password hashing** | Node built-in, no native dependency, per-user salt, constant-time compare. |
 | **Per-workspace WhatsApp credentials** | Each workspace connects its own WhatsApp Business Account through Meta Embedded Signup. The resulting access token is encrypted with AES-256-GCM (`ENCRYPTION_KEY`) and never returned by any API. Access tokens are never accepted from the browser. |
 | **No faked states** | A message is `sent` only when the Graph API accepted it, and `delivered`/`read` only when Meta's webhook says so. When AI is not configured or fails, no outbound message is created — the conversation is marked `needs_human` with a concrete `handoffReason`. |
-| **DB-backed job queue** | Inbound processing is persisted as a job. Jobs run inline after the webhook responds and can be retried through the protected `/api/internal/jobs/run` endpoint (cron). |
+| **DB-backed job queue** | Inbound processing is persisted as a job. Jobs run inline during webhook handling (before the `200` is returned) and any job left queued or re-queued after an unexpected error can be drained through the protected `/api/internal/jobs/run` endpoint (cron). |
 | **Lexical retrieval (BM25) in TypeScript** | RAG works with no embedding provider or extra credentials. Chunks are scoped to the workspace and scored against the customer's message. An embeddings provider can replace `src/lib/knowledge/retrieval.ts` later without changing the API. |
 
 ### Tenant isolation
@@ -170,7 +170,8 @@ only in server modules; no `NEXT_PUBLIC_*` secret variables exist.
   keep showing "not connected".
 - Inbound processing runs inline in the webhook request. This keeps the stack
   simple; for very slow AI providers a dedicated worker consuming the `jobs`
-  table via `/api/internal/jobs/run` is recommended.
+  table via `/api/internal/jobs/run` is recommended. AI failures hand off to a
+  human instead of being retried automatically (no reply is ever fabricated).
 - Non-text WhatsApp messages (images, audio, documents) are stored as a
   placeholder body and handed to a human; no media download/transcription.
 - Resolution rate reflects current conversation statuses, not historical

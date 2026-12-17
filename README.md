@@ -13,7 +13,26 @@ Cortex is a multi-tenant AI messaging-agent platform. Each workspace connects it
 
 ## Current status
 
-The repository contains the first responsive dashboard and product shell. It is an interface preview; authentication, persistence, file processing, AI inference, and Meta messaging are not yet connected. UI actions that depend on those services are clearly marked as previews rather than pretending to be live.
+The backend is implemented in this repository and covered by tests:
+
+- Email + password accounts, opaque server-side sessions (`HttpOnly` cookie), logout, session bootstrap
+- Workspaces, membership and role-based access control (`owner > admin > member`), strict tenant isolation
+- Agent configuration, handoff keywords, activation gating and a real AI test preview
+- Knowledge base: text, FAQ, public URL import (SSRF-guarded) and file upload (TXT/MD/CSV/JSON/PDF/DOCX), chunking and lexical BM25 retrieval
+- WhatsApp Cloud API: Embedded Signup code exchange, AES-256-GCM encrypted per-workspace tokens, webhook verification and processing
+- Conversations: AI replies grounded in workspace knowledge, delivery status tracking from Meta webhooks, human replies, AI pause/takeover, handoff on every failure (no fabricated replies)
+- Analytics and AI/WhatsApp usage computed from stored rows
+- DB-backed job queue with a cron-protected runner
+- Health endpoint that reports configuration flags without exposing secrets
+
+The frontend in `src/app/page.tsx` (and its CSS files) is still the original preview UI and was intentionally not modified. It is not yet wired to these APIs; `docs/API_CONTRACT.md` includes notes for that integration.
+
+## Tech stack
+
+- Next.js 15 App Router route handlers (Node runtime)
+- Drizzle ORM + `@libsql/client` (local SQLite file in development, Turso-compatible in production)
+- zod for validation
+- Vitest for unit and integration tests (route handlers are invoked directly, with network calls stubbed)
 
 ## Local development
 
@@ -21,18 +40,58 @@ Requires Node.js 20+.
 
 ```bash
 npm install
+cp .env.example .env.local   # optional; sensible local defaults are built in
 npm run dev
 ```
 
-Open http://localhost:3000.
+`npm run dev` runs database migrations and then starts Next.js. Open http://localhost:3000. By default data is stored in `data/cortex.db` (git-ignored).
+
+No external credentials are needed to run the backend locally. Registration, workspaces, agent settings, knowledge ingestion/search, conversation review, human replies (store + attempt), analytics, and health all work without them. AI replies and real WhatsApp traffic turn on only when the relevant environment variables are configured:
+
+- **AI**: `AI_API_KEY` (or `OPENAI_API_KEY`), `AI_MODEL`, optional `AI_BASE_URL` / `AI_PROVIDER` / `AI_MAX_OUTPUT_TOKENS`
+- **WhatsApp**: `META_APP_ID`, `META_APP_SECRET`, `META_CONFIG_ID`, `WHATSAPP_VERIFY_TOKEN`, `ENCRYPTION_KEY`, optional `WHATSAPP_API_VERSION`
+- **Database (production)**: `DATABASE_URL`, `DATABASE_AUTH_TOKEN`
+- **Cron runner**: `CRON_SECRET`
+- **Other**: `APP_URL`, `SESSION_TTL_DAYS`, `COOKIE_SECURE`
+
+All variables are documented in `.env.example` and `docs/BACKEND_ARCHITECTURE.md`. Secrets are server-side only; never commit real credentials.
+
+## Scripts
+
+| Script | Purpose |
+| --- | --- |
+| `npm run dev` | Apply migrations, then start the dev server |
+| `npm run dev:next` | Start the dev server without running migrations |
+| `npm run build` | Production build (type-checks and lints) |
+| `npm run start` | Serve the production build |
+| `npm run lint` | ESLint (flat config) |
+| `npm run typecheck` | `tsc --noEmit` |
+| `npm run test` | Run the Vitest suite once |
+| `npm run test:watch` | Run Vitest in watch mode |
+| `npm run db:generate` | Generate a Drizzle migration from the schema |
+| `npm run db:migrate` | Apply pending migrations to `DATABASE_URL` |
+
+## Backend documentation
+
+- [`docs/API_CONTRACT.md`](docs/API_CONTRACT.md) — endpoints, request/response shapes, roles, error codes, webhook processing, and frontend integration notes
+- [`docs/BACKEND_ARCHITECTURE.md`](docs/BACKEND_ARCHITECTURE.md) — architecture, design decisions, service costs, environment variables, security controls, and current limitations
+
+## Testing
+
+```bash
+npm run test
+```
+
+The suite covers auth/sessions, workspace isolation and RBAC, agent configuration and AI preview, knowledge ingestion/retrieval/SSRF/upload handling, WhatsApp connect/disconnect, webhook signature checks and processing, conversation listing/replies/handoffs, analytics/usage, cron jobs, and health. Each test worker uses a temporary SQLite database and stubs outbound network calls, so tests do not need credentials or internet access.
 
 ## Production integrations to configure
 
-1. Authentication provider (email / Google OAuth).
-2. Database and tenant-aware authorization.
-3. Private object storage and document-processing pipeline.
-4. Embeddings / retrieval service and an AI model provider.
-5. Meta app, WhatsApp Cloud API, webhook verification, and embedded signup.
-6. Queue/retry handling, rate limits, observability, and human handoff.
+1. Database: point `DATABASE_URL` (and `DATABASE_AUTH_TOKEN`) at a libSQL/Turso database and run `npm run db:migrate` during deploy.
+2. AI model provider: set `AI_API_KEY` and `AI_MODEL` (any OpenAI-compatible endpoint via `AI_BASE_URL`).
+3. Meta app + WhatsApp Cloud API: configure Embedded Signup, `ENCRYPTION_KEY`, webhook URL `/api/webhooks/whatsapp`, verify token and app secret.
+4. Job runner: set `CRON_SECRET` and schedule `GET /api/internal/jobs/run` with `Authorization: Bearer <CRON_SECRET>` to drain retries/backlog.
+5. Hosting: set `APP_URL` (and `COOKIE_SECURE=true` behind HTTPS).
+
+See `docs/BACKEND_ARCHITECTURE.md` for current limitations (e.g. in-memory rate limiting, inline webhook processing, no media download/transcription).
 
 Never commit provider secrets. Use deployment environment variables and keep Meta access tokens server-side. Verify Meta webhook signatures and enforce workspace ownership for every read/write operation.

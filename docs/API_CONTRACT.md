@@ -598,8 +598,10 @@ Header `Authorization: Bearer <CRON_SECRET>` or `x-cron-secret: <CRON_SECRET>`.
 No auth cookie. `503 CRON_NOT_CONFIGURED` if no secret is set; `401
 UNAUTHENTICATED` on bad/missing secret.
 
-Runs due queued jobs (retries failed inbound processing when the AI provider
-was temporarily unavailable and the job was left retryable). Response `200`:
+Runs due queued jobs (scheduled jobs, and inbound-processing jobs that threw an
+unexpected error and were re-queued with backoff). An AI provider error is not
+left retryable: it hands the conversation to a human (`ai_error`) and the job
+completes. Response `200`:
 ```json
 { "processed": 1, "succeeded": 1, "failed": 0 }
 ```
