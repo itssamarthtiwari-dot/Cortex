@@ -5,8 +5,8 @@ import "./cortex-portfolio-theme.css";
 import "./cortex-principles.css";
 
 export const metadata: Metadata = {
-  title: "Cortex — Your AI, on every conversation",
-  description: "Build and manage an AI agent that responds to your WhatsApp Business conversations.",
+  title: "Cortex — AI-powered WhatsApp conversations",
+  description: "Build an AI assistant for WhatsApp Business. Ground replies in your knowledge, manage conversations and step in whenever you need to.",
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
