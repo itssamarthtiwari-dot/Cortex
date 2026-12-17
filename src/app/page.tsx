@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Activity, ArrowDownRight, ArrowUpRight, Bot, BookOpen, Check, ChevronDown, ChevronRight, CircleHelp, Clock3, FileText, Globe2, Headphones, LayoutDashboard, Link2, Menu, MessageCircle, MoreHorizontal, Paperclip, Plus, Search, Send, Settings2, ShieldCheck, Sparkles, UploadCloud, Users, WandSparkles, X } from "lucide-react";
-import { cortexApi, type AgentConfig, type Conversation, type KnowledgeSource } from "@/lib/client/api";
+import { cortexApi, type AgentConfig, type Conversation, type KnowledgeSource, type Message } from "@/lib/client/api";
 
 type Section = "Overview" | "Conversations" | "Knowledge base" | "Your agent" | "WhatsApp setup" | "Settings";
 const nav: { label: Section; icon: typeof LayoutDashboard }[] = [
