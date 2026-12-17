@@ -36,7 +36,7 @@ The frontend in `src/app/page.tsx` (and its CSS files) is still the original pre
 
 ## Local development
 
-Requires Node.js 20+.
+Requires Node.js 22.12+ (Vitest 5 requirement).
 
 ```bash
 npm install
