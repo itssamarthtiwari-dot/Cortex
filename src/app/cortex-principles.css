@@ -1,0 +1,6 @@
+.principles-card { margin-top:14px; padding:14px; border:1px solid #d9eaf6; border-radius:13px; background:linear-gradient(145deg,#f8fbff,#eff7fd); }
+.principles-head { display:flex; align-items:center; gap:8px; margin-bottom:11px; color:#438fc9; }
+.principles-head b { color:#214968; font:600 11px 'Space Grotesk',sans-serif; }
+.principles-head span { margin-left:auto; color:#8aa7bc; font-size:8px; font-weight:800; letter-spacing:.12em; }
+.principle-row { display:flex; align-items:flex-start; gap:8px; padding:7px 0; color:#6b8499; font-size:9px; line-height:1.55; border-top:1px solid #e4eef6; }
+.principle-row svg { flex:none; color:#438fc9; margin-top:1px; }
