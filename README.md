@@ -25,7 +25,7 @@ The backend is implemented in this repository and covered by tests:
 - DB-backed job queue with a cron-protected runner
 - Health endpoint that reports configuration flags without exposing secrets
 
-The dashboard now has an initial live integration with the backend: session-based registration/login, workspace and agent settings, analytics, knowledge sources and uploads, conversation history, human replies, AI pause/resume, and the Meta Embedded Signup browser flow. The WhatsApp flow still requires a configured Meta app and a real business account for end-to-end verification. Production deployment and credential setup are not complete.
+The public root route now provides a product landing page, while the authenticated dashboard lives at `/app`. The dashboard has a live integration with the backend: session-based registration/login, workspace and agent settings, analytics, knowledge sources and uploads, conversation history, human replies, AI pause/resume, and the Meta Embedded Signup browser flow. The WhatsApp flow still requires a configured Meta app and a real business account for end-to-end verification. Production deployment and credential setup are not complete.
 
 ## Tech stack
 
