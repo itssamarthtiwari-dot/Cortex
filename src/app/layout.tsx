@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import "./globals.css";
+import "./cortex-motion.css";
 
 export const metadata: Metadata = {
   title: "Cortex — Your AI, on every conversation",
