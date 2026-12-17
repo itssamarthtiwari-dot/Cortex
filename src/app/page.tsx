@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { Activity, ArrowDownRight, ArrowUpRight, Bot, BookOpen, Check, ChevronDown, ChevronRight, CircleHelp, Clock3, FileText, Globe2, Headphones, LayoutDashboard, Link2, Menu, MessageCircle, MoreHorizontal, Paperclip, Plus, Search, Send, Settings2, ShieldCheck, Sparkles, UploadCloud, Users, WandSparkles, X } from "lucide-react";
 import { cortexApi, type AgentConfig, type Conversation, type KnowledgeSource, type Message } from "@/lib/client/api";
+import { WhatsAppEmbeddedSignup } from "@/components/whatsapp-embedded-signup";
 
 type Section = "Overview" | "Conversations" | "Knowledge base" | "Your agent" | "WhatsApp setup" | "Settings";
 const nav: { label: Section; icon: typeof LayoutDashboard }[] = [
@@ -39,6 +40,7 @@ export default function Home() {
   const [analytics, setAnalytics] = useState<{ totals: { conversationsStarted: number; peopleReached: number; aiRepliesSent: number }; conversations: { total: number; resolutionRate: number | null } } | null>(null);
   const [setupProgress, setSetupProgress] = useState({ completedSteps: 0, totalSteps: 4 });
   const [whatsappConnected, setWhatsappConnected] = useState(false);
+  const [whatsappPlatform, setWhatsappPlatform] = useState<{ configured: boolean; embeddedSignupReady: boolean; webhookVerificationReady: boolean; missing: string[]; appId: string | null; configId: string | null; apiVersion: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const [activeConversation, setActiveConversation] = useState<Conversation | null>(null);
   const [activeMessages, setActiveMessages] = useState<Message[]>([]);
@@ -68,6 +70,7 @@ export default function Home() {
         setConversationRows(conversations.conversations);
         setSetupProgress(detail.setup);
         setWhatsappConnected(Boolean(whatsapp.connection));
+        setWhatsappPlatform(whatsapp.platform);
         setPhone(whatsapp.connection?.displayPhoneNumber || "");
       } catch (error) {
         if (active) notify(error instanceof Error ? error.message : "Could not load workspace data.");
@@ -276,7 +279,7 @@ export default function Home() {
         <footer className="footer"><span>© 2026 Cortex AI</span><span><span className="footer-dot"/> Built for better conversations.</span><a href="mailto:support@cortex.ai">Need help?</a></footer>
       </div>
     </section>
-    {showConnect && <Modal title="Connect WhatsApp Business" onClose={() => setShowConnect(false)}><div className="modal-symbol green"><MessageCircle size={23}/></div><p className="modal-desc">The official Meta embedded signup flow will appear here once the WhatsApp app credentials are configured.</p><div className="notice-box"><ShieldCheck size={17}/><span><b>Secure setup</b><br/>Your Meta access is granted directly through Meta. Cortex should never ask you to paste an access token here.</span></div><label className="field-label">Business phone number (optional for planning)</label><input className="text-input" placeholder="+91 98765 43210" value={phone} onChange={e => setPhone(e.target.value)}/><button className="primary-btn modal-submit" onClick={() => { setShowConnect(false); notify("Meta signup isn't configured yet. Add the app credentials to enable it."); }}>Continue to Meta <ArrowUpRight size={15}/></button><small className="modal-footnote">Connection is not active yet. Meta app ID and embedded signup configuration are required.</small></Modal>}
+    {showConnect && <Modal title="Connect WhatsApp Business" onClose={() => setShowConnect(false)}><div className="modal-symbol green"><MessageCircle size={23}/></div><p className="modal-desc">The official Meta embedded signup flow will appear here once the WhatsApp app credentials are configured.</p><div className="notice-box"><ShieldCheck size={17}/><span><b>Secure setup</b><br/>Your Meta access is granted directly through Meta. Cortex should never ask you to paste an access token here.</span></div><label className="field-label">Business phone number (optional for planning)</label><input className="text-input" placeholder="+91 98765 43210" value={phone} onChange={e => setPhone(e.target.value)}/><WhatsAppEmbeddedSignup workspaceId={workspaceId} appId={whatsappPlatform?.appId ?? null} configId={whatsappPlatform?.configId ?? null} apiVersion={whatsappPlatform?.apiVersion ?? "v21.0"} disabled={!whatsappPlatform?.embeddedSignupReady} onConnected={number => { setWhatsappConnected(true); setPhone(number); setShowConnect(false); notify("WhatsApp Business number connected."); }}/><small className="modal-footnote">Connection is not active yet. Meta app ID and embedded signup configuration are required.</small></Modal>}
     {showUpload && <Modal title="Add a knowledge source" onClose={() => setShowUpload(false)}><p className="modal-desc">Add trusted information for your assistant. Text and website ingestion are connected to your workspace.</p><button className="upload-option" onClick={() => void addTextKnowledge()}><div className="upload-option-icon"><FileText size={19}/></div><span><b>Add text or FAQs</b><small>Paste approved business information</small></span><ChevronRight size={17}/></button><button className="upload-option" onClick={() => void addWebsite()}><div className="upload-option-icon"><Globe2 size={19}/></div><span><b>Import a website</b><small>Fetch and index a public URL</small></span><ChevronRight size={17}/></button><label className="upload-option"><div className="upload-option-icon"><UploadCloud size={19}/></div><span><b>Upload a document</b><small>PDF, DOCX, TXT, CSV, JSON or Markdown</small></span><input type="file" accept=".txt,.md,.markdown,.csv,.json,.pdf,.docx" style={{display:"none"}} onChange={async event => { const file = event.target.files?.[0]; if (!file || !workspaceId) return; try { const result = await cortexApi.uploadFile(workspaceId, file); setKnowledgeSources(items => [result.source, ...items]); setShowUpload(false); notify("Document uploaded and indexed."); } catch (error) { notify(error instanceof Error ? error.message : "Upload failed."); } finally { event.target.value = ""; } }}/><ChevronRight size={17}/></label></Modal>}
     {toast && <div className="toast"><Check size={16}/>{toast}</div>}
   </main>;
